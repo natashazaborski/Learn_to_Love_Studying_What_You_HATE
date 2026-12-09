@@ -1,0 +1,5 @@
+# Normalize line endings so Windows, macOS and Linux (CI) contributors share identical files.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
