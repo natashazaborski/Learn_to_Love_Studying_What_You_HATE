@@ -1,4 +1,4 @@
-import type { ProviderError } from '@study-coach/core';
+import type { ProviderError, RateLimitSnapshot } from '@study-coach/core';
 
 /** Constructors for normalized, user-presentable provider errors. Messages never include secrets or content. */
 export const providerErrors = {
@@ -61,6 +61,43 @@ export function abortError(signal: AbortSignal): ProviderError {
   const reason: unknown = signal.reason;
   const isTimeout = reason instanceof Error && reason.name === 'TimeoutError';
   return isTimeout ? providerErrors.timeout() : providerErrors.cancelled();
+}
+
+/** Parses Groq/OpenAI-style durations such as "7.66s", "2m59.56s", "705ms" or "1h2m". */
+export function parseDurationMs(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+  const pattern = /(\d+(?:\.\d+)?)(ms|h|m|s)/g;
+  let total = 0;
+  let matched = '';
+  for (const match of trimmed.matchAll(pattern)) {
+    const amount = Number(match[1]);
+    const unit = match[2];
+    total += unit === 'h' ? amount * 3_600_000 : unit === 'm' ? amount * 60_000 : unit === 's' ? amount * 1000 : amount;
+    matched += match[0];
+  }
+  return matched === trimmed ? Math.round(total) : undefined;
+}
+
+/** Reads x-ratelimit-* headers into a snapshot. Returns undefined when none are present. */
+export function parseRateLimitHeaders(headers: Headers | undefined): RateLimitSnapshot | undefined {
+  if (!headers) return undefined;
+  const int = (name: string) => {
+    const raw = headers.get(name);
+    return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+  };
+  const snapshot: RateLimitSnapshot = {};
+  const assign = <K extends keyof RateLimitSnapshot>(key: K, value: RateLimitSnapshot[K] | undefined) => {
+    if (value !== undefined) snapshot[key] = value;
+  };
+  assign('limitRequests', int('x-ratelimit-limit-requests'));
+  assign('remainingRequests', int('x-ratelimit-remaining-requests'));
+  assign('resetRequestsMs', parseDurationMs(headers.get('x-ratelimit-reset-requests')));
+  assign('limitTokens', int('x-ratelimit-limit-tokens'));
+  assign('remainingTokens', int('x-ratelimit-remaining-tokens'));
+  assign('resetTokensMs', parseDurationMs(headers.get('x-ratelimit-reset-tokens')));
+  return Object.keys(snapshot).length > 0 ? snapshot : undefined;
 }
 
 /** Parses Retry-After (seconds or HTTP date) and retry-after-ms headers. */

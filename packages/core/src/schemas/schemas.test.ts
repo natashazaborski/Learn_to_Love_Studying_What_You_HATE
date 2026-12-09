@@ -26,7 +26,7 @@ describe('foundational record schemas', () => {
   });
 
   it('trims course titles and rejects blank or oversized ones', () => {
-    const base = { id: id(2), workspaceId: id(1), description: '', isSynthetic: false, createdAt: at, updatedAt: at };
+    const base = { id: id(2), workspaceId: id(1), description: '', selfConfidence: null, isSynthetic: false, createdAt: at, updatedAt: at };
     expect(CourseSchema.parse({ ...base, title: '  Macroeconomics  ' }).title).toBe('Macroeconomics');
     expect(CourseSchema.safeParse({ ...base, title: '   ' }).success).toBe(false);
     expect(CourseSchema.safeParse({ ...base, title: 'x'.repeat(201) }).success).toBe(false);
@@ -40,6 +40,7 @@ describe('foundational record schemas', () => {
       persistentStorageRequestedAt: null,
       persistentStorageGranted: null,
       demoDataLoadedAt: null,
+      aiBudget: { dailyTokenBudget: 150_000, maxRequestsPerMinute: 20, maxConcurrentRequests: 1 },
       createdAt: at,
       updatedAt: at,
     };
@@ -55,6 +56,7 @@ describe('foundational record schemas', () => {
       title: 'Midterm',
       scheduledAt: at,
       scopeNotes: '',
+      formats: [],
       status: 'upcoming',
       createdAt: at,
       updatedAt: at,
@@ -64,13 +66,13 @@ describe('foundational record schemas', () => {
   });
 
   it('rejects time ranges that end before they start', () => {
-    const window = { id: id(4), courseId: id(2), examId: id(3), intensity: 'focused', createdAt: at, updatedAt: at };
+    const window = { kind: 'one_off', id: id(4), courseId: id(2), examId: id(3), intensity: 'focused', createdAt: at, updatedAt: at };
     expect(AvailabilityWindowSchema.safeParse({ ...window, startsAt: at, endsAt: '2026-12-09T11:00:00.000Z' }).success).toBe(true);
     expect(AvailabilityWindowSchema.safeParse({ ...window, startsAt: at, endsAt: '2026-12-09T09:00:00.000Z' }).success).toBe(false);
   });
 
   it('rejects self-referencing concept dependencies', () => {
-    const edge = { id: id(5), courseId: id(2), fromConceptId: id(6), relation: 'prerequisite', createdAt: at };
+    const edge = { id: id(5), courseId: id(2), fromConceptId: id(6), relation: 'prerequisite', origin: 'ai', status: 'active', evidence: '', confidence: 'high', createdAt: at, updatedAt: at };
     expect(ConceptDependencySchema.safeParse({ ...edge, toConceptId: id(7) }).success).toBe(true);
     expect(ConceptDependencySchema.safeParse({ ...edge, toConceptId: id(6) }).success).toBe(false);
   });

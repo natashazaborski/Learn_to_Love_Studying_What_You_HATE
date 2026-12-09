@@ -4,6 +4,7 @@ import { useWorkspace } from '../hooks/workspace-context';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', end: true },
+  { to: '/profile', label: 'Profile' },
   { to: '/courses', label: 'Courses' },
   { to: '/study', label: 'Study' },
   { to: '/plan', label: 'Study plan' },

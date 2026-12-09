@@ -1,11 +1,12 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import type { Course } from '@study-coach/core';
-import { ConfirmDialog } from '../components/ConfirmDialog';
-import { createCourse, deleteCourse, listCourses, updateCourse } from '../db';
-import { CourseForm } from '../features/courses/CourseForm';
-import { useWorkspace } from '../hooks/workspace-context';
-import { newId } from '../lib/crypto';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { createCourse, deleteCourse, listCourses, updateCourse } from '../../db';
+import { CourseForm } from '../../features/courses/CourseForm';
+import { useWorkspace } from '../../hooks/workspace-context';
+import { newId } from '../../lib/crypto';
 
 export function CoursesPage() {
   const { db, workspace } = useWorkspace();
@@ -33,12 +34,15 @@ export function CoursesPage() {
     <div className="space-y-8">
       <section>
         <h1 className="text-3xl font-semibold tracking-tight">Courses</h1>
-        <p className="muted mt-2">Courses are saved in this browser. Importing lecture materials arrives in the next phase.</p>
+        <p className="muted mt-2">Courses are saved in this browser. Open a course to add exam details, upload materials and review its concepts.</p>
+        <Link to="/courses/new" className="btn-primary mt-3">
+          Guided course setup
+        </Link>
       </section>
 
       <section className="card max-w-2xl" aria-labelledby="new-course">
         <h2 id="new-course" className="mb-4 font-semibold">
-          New course
+          Quick add
         </h2>
         <CourseForm
           submitLabel="Create course"
@@ -97,6 +101,9 @@ export function CoursesPage() {
                       )}
                     </div>
                     <div className="flex shrink-0 gap-2">
+                      <Link to={`/courses/${course.id}`} className="btn-primary" aria-label={`Open ${course.title}`}>
+                        Open
+                      </Link>
                       <button type="button" className="btn-secondary" onClick={() => setEditingId(course.id)} aria-label={`Edit ${course.title}`}>
                         Edit
                       </button>

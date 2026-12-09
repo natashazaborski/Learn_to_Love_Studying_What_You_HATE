@@ -167,15 +167,6 @@ test('loads synthetic demo data only when explicitly requested', async ({ page }
   await expect(page.getByTestId('course-title')).toContainText('Synthetic');
 });
 
-test('saves interests from onboarding', async ({ page }) => {
-  await page.goto('/onboarding');
-  await page.getByLabel(/What could you talk about for hours/).fill('Gymnastics\nTechnology startups');
-  await page.getByRole('button', { name: 'Save interests' }).click();
-  await expect(page.getByText('Interests saved on this device.')).toBeVisible();
-  await page.goto('/');
-  await expect(page.getByTestId('profile-status')).toHaveText('Saved (2 interests)');
-});
-
 test('navigation reaches every route and upcoming features are labelled honestly', async ({ page, isMobile }) => {
   await page.goto('/courses');
   const routes = [

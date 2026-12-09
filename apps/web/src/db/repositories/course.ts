@@ -7,6 +7,9 @@ import { requireWorkspace } from './workspace';
 export interface CourseInput {
   title: string;
   description?: string;
+  courseCode?: string;
+  instructor?: string;
+  selfConfidence?: number | null;
   /**
    * Optional client-generated id. Supplying the same id on a retry makes
    * creation idempotent instead of producing a duplicate course.
@@ -25,6 +28,9 @@ export function createCourse(db: StudyCoachDB, workspaceId: string, input: Cours
         workspaceId,
         title: input.title,
         description: input.description ?? '',
+        ...(input.courseCode?.trim() ? { courseCode: input.courseCode.trim() } : {}),
+        ...(input.instructor?.trim() ? { instructor: input.instructor.trim() } : {}),
+        selfConfidence: input.selfConfidence ?? null,
         isSynthetic: input.isSynthetic ?? false,
         createdAt: at,
         updatedAt: at,
@@ -58,13 +64,16 @@ export function getCourse(db: StudyCoachDB, courseId: string): Promise<Course | 
 export function updateCourse(
   db: StudyCoachDB,
   courseId: string,
-  patch: { title?: string; description?: string },
+  patch: { title?: string; description?: string; courseCode?: string; instructor?: string; selfConfidence?: number | null },
 ): Promise<Course> {
   return guard(() =>
     db.transaction('rw', db.courses, async () => {
       const existing = await db.courses.get(courseId);
       if (!existing) throw new RepositoryError('NOT_FOUND', 'Course not found.');
-      const updated = CourseSchema.parse({ ...existing, ...patch, updatedAt: nowIso() });
+      const merged: Record<string, unknown> = { ...existing, ...patch, updatedAt: nowIso() };
+      // Empty optional strings mean "remove".
+      for (const key of ['courseCode', 'instructor'] as const) if (merged[key] === '') delete merged[key];
+      const updated = CourseSchema.parse(merged);
       await db.courses.put(updated);
       return updated;
     }),

@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { MOCK_SIMULATIONS, type AiSuccessResponse, type MockSimulation } from '@study-coach/core';
+import { MOCK_SIMULATIONS, type MockSimulation } from '@study-coach/core';
 import type { GatewayHealthState } from '../../hooks/use-gateway-health';
 import { describeClientError, type FriendlyError } from '../../lib/error-messages';
-import { runDiagnostic } from '../../providers/gateway-client';
+import { runDiagnostic, type OperationSuccess } from '../../providers/gateway-client';
 
 const SIMULATION_LABELS: Record<MockSimulation, string> = {
   success: 'Normal response',
   malformed_output: 'Malformed output',
+  malformed_once: 'Malformed, then repaired',
   rate_limited: 'Rate limited',
   timeout: 'Timeout',
   provider_error: 'Provider outage',
@@ -15,7 +16,7 @@ const SIMULATION_LABELS: Record<MockSimulation, string> = {
 type Outcome =
   | { kind: 'idle' }
   | { kind: 'running' }
-  | { kind: 'success'; response: AiSuccessResponse }
+  | { kind: 'success'; response: OperationSuccess<'diagnostic.ping'> }
   | { kind: 'failure'; error: FriendlyError; code: string };
 
 /** Connection test. Sends a fixed probe only; no student content leaves the browser. */
@@ -71,6 +72,7 @@ export function DiagnosticsPanel({ gateway }: { gateway: GatewayHealthState }) {
             <p className="muted mt-1">
               {outcome.response.meta.mock ? 'Mock provider' : outcome.response.meta.provider} · model {outcome.response.meta.model}
               {outcome.response.meta.usage ? ` · ${outcome.response.meta.usage.totalTokens} tokens` : ''}
+              {outcome.response.meta.repaired ? ' · repaired once' : ''}
             </p>
             <div className="mt-3 space-y-2 text-sm">
               <p className="font-medium">Sample tutoring turn: {outcome.response.output.tutorTurn.conceptTitle}</p>

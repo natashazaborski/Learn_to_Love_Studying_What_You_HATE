@@ -14,7 +14,7 @@ export default defineConfig({
           setupFiles: ['apps/web/src/test/setup.ts'],
         },
       },
-      { test: { name: 'evals', include: ['tests/evals/**/*.test.ts'], environment: 'node' } },
+      { test: { name: 'evals', include: ['tests/evals/**/*.test.ts'], environment: 'node', setupFiles: ['tests/evals/setup.ts'], testTimeout: 30_000 } },
     ],
   },
 });

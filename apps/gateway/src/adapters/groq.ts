@@ -17,23 +17,31 @@ import type {
   ModelResult,
   ProviderError,
 } from '@study-coach/core';
-import { abortError, parseRetryAfterMs, providerErrors } from './errors';
+import { abortError, parseRateLimitHeaders, parseRetryAfterMs, providerErrors } from './errors';
 import { parseStructuredOutput } from './structured-output';
 
+interface GroqModelInfo extends ModelCapabilities {
+  /** Reasoning model: accepts `reasoning_effort` and `include_reasoning`. */
+  reasoning: boolean;
+}
+
 /**
- * Known model capabilities. Unknown models get conservative defaults (JSON
- * mode only, no strict schema, no vision). Verify against Groq's live model
- * catalog before relying on any entry: https://console.groq.com/docs/models
+ * Known model capabilities, verified live on 2026-12-09 against this
+ * account's model catalog: both gpt-oss models accepted
+ * `reasoning_effort: "low"`, `include_reasoning: false`, `json_object` and
+ * `json_schema` with `strict: true`.
+ *
+ * Note: Groq checks strict JSON schema *after* generation for these models
+ * and answers 400 `json_validate_failed` (with `failed_generation`) when the
+ * output does not match, so the gateway's bounded repair step is required.
+ * Unknown models get conservative defaults (JSON mode only, no reasoning params).
  */
-const KNOWN_MODELS: Record<string, ModelCapabilities & { reasoning: boolean }> = {
+const KNOWN_MODELS: Record<string, GroqModelInfo> = {
   'openai/gpt-oss-120b': { text: true, structuredJson: true, strictJsonSchema: true, vision: false, reasoning: true },
   'openai/gpt-oss-20b': { text: true, structuredJson: true, strictJsonSchema: true, vision: false, reasoning: true },
 };
 
-const UNKNOWN_MODEL = { text: true, structuredJson: true, strictJsonSchema: false, vision: false, reasoning: false };
-
-/** The subset of the Groq SDK this adapter uses; allows tests to inject a client. */
-type ChatCompletionCreate = Groq['chat']['completions']['create'];
+const UNKNOWN_MODEL: GroqModelInfo = { text: true, structuredJson: true, strictJsonSchema: false, vision: false, reasoning: false };
 
 export interface GroqProviderOptions {
   apiKey: string | null;
@@ -54,7 +62,7 @@ export class GroqProvider implements ModelProvider {
           apiKey: options.apiKey,
           // Explicit so a stray GROQ_BASE_URL environment variable can never redirect credentials.
           baseURL: options.baseURL ?? 'https://api.groq.com',
-          // The gateway owns retry policy; the SDK must not silently multiply requests or quota use.
+          // The gateway and client own retry policy; the SDK must not silently multiply requests or quota use.
           maxRetries: 0,
           timeout: options.timeoutMs + 1_000,
           // The SDK must never log requests, headers or bodies.
@@ -88,27 +96,28 @@ export class GroqProvider implements ModelProvider {
       output.kind === 'text'
         ? undefined
         : info.strictJsonSchema
-          ? {
-              type: 'json_schema' as const,
-              json_schema: { name: output.schemaName, schema: output.jsonSchema, strict: true },
-            }
+          ? { type: 'json_schema' as const, json_schema: { name: output.schemaName, schema: output.jsonSchema, strict: true } }
           : { type: 'json_object' as const };
 
-    const create: ChatCompletionCreate = this.client.chat.completions.create.bind(this.client.chat.completions);
     try {
-      const completion = await create(
-        {
-          model: request.model,
-          messages: toGroqMessages(request.messages),
-          max_completion_tokens: request.maxOutputTokens,
-          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-          ...(info.reasoning ? { reasoning_effort: 'low' as const } : {}),
-          ...(responseFormat ? { response_format: responseFormat } : {}),
-          stream: false,
-        },
-        { signal: request.signal },
-      );
+      const { data: completion, response } = await this.client.chat.completions
+        .create(
+          {
+            model: request.model,
+            messages: toGroqMessages(request.messages),
+            max_completion_tokens: request.maxOutputTokens,
+            ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+            // Low effort keeps reasoning tokens (which count against quota) small; the
+            // reasoning text itself is not needed and is not returned.
+            ...(info.reasoning ? { reasoning_effort: 'low' as const, include_reasoning: false } : {}),
+            ...(responseFormat ? { response_format: responseFormat } : {}),
+            stream: false,
+          },
+          { signal: request.signal },
+        )
+        .withResponse();
 
+      const rateLimit = parseRateLimitHeaders(response.headers);
       const choice = completion.choices[0];
       const usage = completion.usage
         ? {
@@ -117,29 +126,44 @@ export class GroqProvider implements ModelProvider {
             totalTokens: completion.usage.total_tokens,
           }
         : undefined;
+      const meta = { ...base, ...(usage ? { usage } : {}), ...(rateLimit ? { rateLimit } : {}) };
       const warnings: string[] = [];
       if (choice?.finish_reason === 'length') warnings.push('The response reached the output token limit and may be incomplete.');
 
       const content = choice?.message.content ?? null;
       if (output.kind === 'text') {
-        if (!content) return { ...base, warnings, ok: false, error: providerErrors.malformed('The AI provider returned an empty response.'), ...(usage ? { usage } : {}) };
-        return { ...base, warnings, ok: true, output: content as T, ...(usage ? { usage } : {}) };
+        if (!content) return { ...meta, warnings, ok: false, error: providerErrors.malformed('The AI provider returned an empty response.') };
+        return { ...meta, warnings, ok: true, output: content as T };
       }
       const parsed = parseStructuredOutput(content, output.schema);
-      if (!parsed.ok) return { ...base, warnings, ok: false, error: parsed.error, ...(usage ? { usage } : {}) };
-      return { ...base, warnings, ok: true, output: parsed.value, ...(usage ? { usage } : {}) };
+      if (!parsed.ok) {
+        return {
+          ...meta,
+          warnings,
+          ok: false,
+          error: parsed.error,
+          ...(content ? { repairable: { rawOutput: content, issue: parsed.error.message } } : {}),
+        };
+      }
+      return { ...meta, warnings, ok: true, output: parsed.value };
     } catch (error) {
-      return { ...base, ok: false, error: mapGroqError(error, request.signal) };
+      const mapped = mapGroqError(error, request.signal);
+      const headers = error instanceof APIError ? (error.headers as Headers | undefined) : undefined;
+      const rateLimit = parseRateLimitHeaders(headers);
+      const repairable = error instanceof BadRequestError ? readFailedGeneration(error.error) : undefined;
+      return { ...base, ...(rateLimit ? { rateLimit } : {}), ok: false, error: mapped, ...(repairable ? { repairable } : {}) };
     }
   }
 }
 
+function joinText(message: ModelMessage): string {
+  return message.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n\n');
+}
+
 function toGroqMessages(messages: ModelMessage[]) {
   return messages.map((message) => {
-    if (message.role === 'system') {
-      const text = message.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n\n');
-      return { role: 'system' as const, content: text };
-    }
+    if (message.role === 'system') return { role: 'system' as const, content: joinText(message) };
+    if (message.role === 'assistant') return { role: 'assistant' as const, content: joinText(message) };
     return {
       role: 'user' as const,
       content: message.content.map((part) =>
@@ -165,6 +189,9 @@ export function mapGroqError(error: unknown, signal: AbortSignal): ProviderError
   if (error instanceof NotFoundError) {
     return providerErrors.providerError('The configured model was not found. Check the model identifiers in the gateway environment.');
   }
+  if (error instanceof APIError && error.status === 413) {
+    return providerErrors.providerError('The request was too large for the provider. Try a smaller document section.');
+  }
   if (error instanceof BadRequestError) {
     const code = readErrorCode(error.error);
     if (code === 'json_validate_failed') return providerErrors.malformed();
@@ -177,12 +204,23 @@ export function mapGroqError(error: unknown, signal: AbortSignal): ProviderError
   return providerErrors.internal();
 }
 
-function readErrorCode(body: unknown): string | undefined {
+function errorObject(body: unknown): Record<string, unknown> | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const inner = 'error' in body ? (body as { error: unknown }).error : body;
-  if (typeof inner === 'object' && inner !== null && 'code' in inner) {
-    const code = (inner as { code: unknown }).code;
-    return typeof code === 'string' ? code : undefined;
-  }
-  return undefined;
+  return typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : undefined;
+}
+
+function readErrorCode(body: unknown): string | undefined {
+  const code = errorObject(body)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Groq returns the rejected generation for json_validate_failed; it is used once for repair. */
+function readFailedGeneration(body: unknown): { rawOutput: string; issue: string } | undefined {
+  const inner = errorObject(body);
+  if (!inner || inner.code !== 'json_validate_failed' || typeof inner.failed_generation !== 'string') return undefined;
+  const message = typeof inner.message === 'string' ? inner.message : '';
+  // Keep only the schema-path part of Groq's message (e.g. "'/tutorTurn' … expected object, but got array").
+  const issue = /jsonschema:\s*(.{0,240})/.exec(message)?.[1] ?? 'output did not match the schema';
+  return { rawOutput: inner.failed_generation.slice(0, 12_000), issue };
 }

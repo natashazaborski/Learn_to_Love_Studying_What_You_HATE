@@ -4,6 +4,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProviderBadge } from '../components/ProviderBadge';
 import { updateSettings } from '../db';
 import { LoadDemoButton } from '../features/demo/LoadDemoButton';
+import { AiUsagePanel } from '../features/settings/AiUsagePanel';
 import { DiagnosticsPanel } from '../features/settings/DiagnosticsPanel';
 import { useGatewayHealth } from '../hooks/use-gateway-health';
 import { useStorageStatus } from '../hooks/use-storage-status';
@@ -162,6 +163,10 @@ export function SettingsPage() {
         <DiagnosticsPanel gateway={gateway} />
       </Section>
 
+      <Section id="ai-usage-heading" title="AI processing and usage">
+        <AiUsagePanel gateway={gateway} />
+      </Section>
+
       <Section id="privacy-heading" title="Where your data lives">
         <div className="space-y-2 text-sm text-stone-700 dark:text-stone-300">
           <p>
@@ -169,9 +174,9 @@ export function SettingsPage() {
             database. Nothing is synced between devices or browsers.
           </p>
           <p>
-            <strong>Local-first does not mean offline or private inference.</strong> When live AI features arrive, the selected parts of
-            your study material needed for a request will be sent through the local gateway to the configured AI provider, under that
-            provider's terms. Mock mode sends nothing anywhere.
+            <strong>Local-first does not mean offline or private inference.</strong> With a live provider, short excerpts of your course
+            material (and, for personalized explanations, up to three approved interests) are sent through the local gateway to the
+            configured AI provider, under that provider's terms, after you allow it. Original files stay here. Mock mode sends nothing anywhere.
           </p>
           <p>
             Browser storage can be lost: clearing site data, private browsing windows, or the browser evicting data under storage

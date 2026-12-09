@@ -2,6 +2,7 @@ import {
   DocumentBlobSchema,
   LIMITS,
   SourceDocumentSchema,
+  type DocumentFormat,
   type DocumentKind,
   type SourceDocument,
 } from '@study-coach/core';
@@ -14,7 +15,8 @@ export interface SourceDocumentInput {
   title: string;
   fileName: string;
   mimeType: string;
-  kind: DocumentKind;
+  format: DocumentFormat;
+  kind?: DocumentKind;
   data: ArrayBuffer;
 }
 
@@ -28,7 +30,7 @@ export interface AddDocumentResult {
  * Stores a source document's metadata and original bytes. Bytes go in the
  * separate `blobs` table so listing documents never loads binary data.
  * Identical content in the same course is deduplicated by SHA-256, which also
- * makes retried uploads idempotent.
+ * makes retried uploads idempotent. Original files never leave the device.
  */
 export async function addSourceDocument(db: StudyCoachDB, input: SourceDocumentInput): Promise<AddDocumentResult> {
   if (input.data.byteLength > LIMITS.documentMaxBytes) {
@@ -55,12 +57,17 @@ export async function addSourceDocument(db: StudyCoachDB, input: SourceDocumentI
         title: input.title,
         fileName: input.fileName,
         mimeType: input.mimeType,
+        format: input.format,
         sizeBytes: input.data.byteLength,
         contentHash,
-        kind: input.kind,
-        status: 'stored',
+        kind: input.kind ?? 'unknown',
+        classification: { source: 'default', confidence: 'low', reason: 'Not classified yet' },
+        status: input.format === 'image' ? 'requires_visual_extraction' : 'uploaded',
         blobId,
+        requiresVisualExtraction: input.format === 'image',
+        visualRegions: input.format === 'image' ? [{ reason: 'Image file: text and diagrams need visual extraction (coming in a later phase)' }] : [],
         extractionWarnings: [],
+        excludedFromScope: false,
         isSynthetic: course.isSynthetic,
         createdAt: at,
         updatedAt: at,
@@ -98,31 +105,81 @@ export function getDocumentBytes(db: StudyCoachDB, documentId: string): Promise<
   });
 }
 
-export function updateDocument(
-  db: StudyCoachDB,
-  documentId: string,
-  patch: Partial<Pick<SourceDocument, 'title' | 'kind' | 'status' | 'extractionWarnings' | 'pageCount'>>,
-): Promise<SourceDocument> {
+export type DocumentPatch = Partial<
+  Pick<
+    SourceDocument,
+    | 'title'
+    | 'kind'
+    | 'classification'
+    | 'status'
+    | 'extractionWarnings'
+    | 'pageCount'
+    | 'slideCount'
+    | 'requiresVisualExtraction'
+    | 'visualRegions'
+    | 'excludedFromScope'
+    | 'parserVersion'
+    | 'chunkingVersion'
+    | 'errorMessage'
+  >
+>;
+
+export function updateDocument(db: StudyCoachDB, documentId: string, patch: DocumentPatch): Promise<SourceDocument> {
   return guard(() =>
     db.transaction('rw', db.documents, async () => {
       const existing = await db.documents.get(documentId);
       if (!existing) throw new RepositoryError('NOT_FOUND', 'Document not found.');
-      const updated = SourceDocumentSchema.parse({ ...existing, ...patch, updatedAt: nowIso() });
+      const merged: Record<string, unknown> = { ...existing, ...patch, updatedAt: nowIso() };
+      if (patch.errorMessage === '') delete merged.errorMessage;
+      const updated = SourceDocumentSchema.parse(merged);
       await db.documents.put(updated);
       return updated;
     }),
   );
 }
 
-/** Deletes a document with its blob and chunks atomically. */
+/** The student corrects the classification; it is never overwritten by later processing. */
+export function setDocumentKindByStudent(db: StudyCoachDB, documentId: string, kind: DocumentKind): Promise<SourceDocument> {
+  return updateDocument(db, documentId, { kind, classification: { source: 'student', confidence: 'high', reason: 'Set by you' } });
+}
+
+/**
+ * Deletes a document with its blob, chunks, extraction candidates, exam
+ * objectives and processing jobs atomically. Concepts are kept (they may hold
+ * student edits or mastery); their references to this document are removed and
+ * a warning is added so the coverage audit shows they lost a source.
+ */
 export function deleteDocument(db: StudyCoachDB, documentId: string): Promise<void> {
   return guard(() =>
-    db.transaction('rw', db.documents, db.blobs, db.chunks, async () => {
-      const existing = await db.documents.get(documentId);
-      if (!existing) throw new RepositoryError('NOT_FOUND', 'Document not found.');
-      await db.chunks.where('documentId').equals(documentId).delete();
-      await db.blobs.where('ownerId').equals(documentId).delete();
-      await db.documents.delete(documentId);
-    }),
+    db.transaction(
+      'rw',
+      [db.documents, db.blobs, db.chunks, db.conceptCandidates, db.examObjectives, db.localJobs, db.concepts, db.searchIndexes],
+      async () => {
+        const existing = await db.documents.get(documentId);
+        if (!existing) throw new RepositoryError('NOT_FOUND', 'Document not found.');
+        await db.chunks.where('documentId').equals(documentId).delete();
+        await db.blobs.where('ownerId').equals(documentId).delete();
+        await db.conceptCandidates.where('documentId').equals(documentId).delete();
+        await db.examObjectives.where('documentId').equals(documentId).delete();
+        await db.localJobs.where('documentId').equals(documentId).delete();
+        await db.searchIndexes.delete(existing.courseId);
+        const at = nowIso();
+        await db.concepts
+          .where('courseId')
+          .equals(existing.courseId)
+          .modify((concept) => {
+            const remaining = concept.sources.filter((s) => s.documentId !== documentId);
+            if (remaining.length === concept.sources.length) return;
+            concept.sources = remaining;
+            if (remaining.length === 0 && !concept.extractionWarnings.includes(SOURCE_DELETED_WARNING)) {
+              concept.extractionWarnings = [...concept.extractionWarnings, SOURCE_DELETED_WARNING];
+            }
+            concept.updatedAt = at;
+          });
+        await db.documents.delete(documentId);
+      },
+    ),
   );
 }
+
+export const SOURCE_DELETED_WARNING = 'Its source document was deleted.';

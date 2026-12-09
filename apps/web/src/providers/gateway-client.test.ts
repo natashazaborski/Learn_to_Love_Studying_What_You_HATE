@@ -16,6 +16,7 @@ const health = {
   configurationIssues: [],
   models: { text: 'mock/synthetic-v1', fast: 'mock/synthetic-v1' },
   operations: ['diagnostic.ping'],
+  routing: { 'diagnostic.ping': { model: 'mock/synthetic-v1', promptVersion: 'base-policy@1.0.0', tier: 'fast' } },
 };
 
 describe('gateway client', () => {
@@ -52,7 +53,7 @@ describe('gateway client', () => {
         requestId: '00000000-0000-4000-8000-000000000001',
         operation: 'diagnostic.ping',
         output: SYNTHETIC_TUTOR_TURN,
-        meta: { provider: 'mock', model: 'mock/synthetic-v1', mock: true, warnings: [], durationMs: 1 },
+        meta: { provider: 'mock', model: 'mock/synthetic-v1', mock: true, promptVersion: 'p@1', repaired: false, warnings: [], durationMs: 1 },
       }),
     );
     const result = await runDiagnostic({ fetchImpl });

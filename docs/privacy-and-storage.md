@@ -50,3 +50,24 @@ Local-first storage does **not** mean inference is private or offline. When live
 - The gateway binds to loopback and rejects foreign origins, cross-site requests and DNS-rebinding Host headers.
 - Text is rendered through React only. `dangerouslySetInnerHTML` is banned by lint, and production builds ship a restrictive Content-Security-Policy.
 - Imported and generated content is treated as untrusted data. Model output is schema-validated, and invented source references are rejected.
+
+---
+
+# Phase 02: what is sent to the AI provider
+
+With a live provider configured, nothing is sent until the student explicitly allows AI processing (a notice on the course pages and a switch in Settings, which can be withdrawn at any time). In mock mode nothing leaves the computer.
+
+| Operation | What is sent (through the local gateway) | What is never sent |
+|---|---|---|
+| Profile import | Only the Markdown sections the student left ticked, after a preview. Up to 12,000 characters. | The sections they removed. |
+| Profile interview | The answered questions and answers. Skipped questions are not sent. | |
+| Document classification | File name, up to 30 headings and about 3,000 characters of the document. | The file. |
+| Concept extraction | Up to three section excerpts (about 7,000 characters) per request, the course title and up to 40 existing concept titles. | Original files, other documents, the profile. |
+| Relationships, consolidation, exam scope | Concept titles and short definitions; for exam scope, the outline text. | |
+| Personalized teaching context | One concept, up to three source excerpts, at most three approved interests that matched locally, and a profile summary of at most 400 characters. | The complete profile, excluded topics, raw imported Markdown. |
+
+Original uploaded files stay in the browser's IndexedDB. Uploaded files, imported profiles and student answers are treated as untrusted data: prompts mark them as data, the model's output is validated against fixed schemas, and a model cannot change application behaviour, choose another provider, or write to storage. Instructions hidden in documents are flagged in the document preview and otherwise ignored.
+
+The gateway holds provider credentials only in its own environment, logs request metadata only (never bodies or headers), and stores nothing. Once content has reached a provider it is subject to that provider's retention policy; deleting local data does not delete it there. Check the provider's current [data controls](https://console.groq.com/docs/your-data) before uploading material you would not want processed externally.
+
+The student can delete a document, a course, or everything (Settings → Reset). Local usage records contain counts and model names only. The AI result cache stores model outputs derived from your material in IndexedDB; Settings → *Clear cached AI results* removes it.

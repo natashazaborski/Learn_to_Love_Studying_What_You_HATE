@@ -109,3 +109,63 @@ The model may *suggest* an action inside validated output, but it never writes t
 ## Shared vocabulary
 
 `packages/core/src/constants` defines `MASTERY_STATES`, `LEARNING_ACTIONS`, `ASSESSMENT_FORMATS`, `QUESTION_MODES`, `SESSION_PHASES`, `AI_OPERATIONS` and `PROVIDER_ERROR_CODES`. `scoreRubric` computes scores from element-level judgments: weights in code, half credit for partial answers, and every essential element required for a pass.
+
+---
+
+# Phase 02 additions
+
+## Data model (data schema version 2)
+
+Dexie schema v2 adds `profileDrafts`, `conceptCandidates`, `mergeSuggestions`, `examObjectives`, `personalizationMappings`, `searchIndexes` and `aiCache`, and extends `profiles`, `documents`, `chunks`, `concepts`, `conceptDependencies`, `exams`, `availabilityWindows`, `localJobs` and `modelUsage`. The v1 → v2 upgrade (`db/migrations/v2.ts`) is a set of pure per-table functions. It only adds or renames fields (for example interest `label` → `name`, concept `scope` → `examRelevance`); no record is deleted, and a failure rolls the whole upgrade back. `migration-v2.test.ts` seeds records exactly as Phase 01 wrote them and checks they validate against the v2 schemas.
+
+Key records:
+
+| Record | Purpose |
+|---|---|
+| `LearningProfile` | Approved profile, versioned. Interests carry importance, familiarity, vocabulary, examples, structural themes, `approvedForPersonalization` and provenance (`student_stated`, `inferred`, `student_edited`, `synthetic`). |
+| `ProfileDraft` | An AI proposal awaiting review. Only approval writes a `LearningProfile`. |
+| `DocumentChunk` | Structure-aware chunk with page/slide, heading path, location marks, content kind, coverage state, parser and chunking versions. Ids are deterministic, so reprocessing never duplicates. |
+| `ConceptCandidate` | One validated extraction from specific chunks (kept as evidence). |
+| `Concept` | Consolidated concept. Records `studentEditedFields`, which reprocessing never overwrites, and `reviewStatus` (a removed concept stays, hidden, so it is not recreated). |
+| `ConceptDependency` | Typed relationship with origin, evidence, confidence and status (`active`, `rejected` by the student, `cycle_blocked`). |
+| `ExamObjective` | Outline objective with a verbatim evidence quote. |
+| `PersonalizationMapping` | Cached teaching context, tagged with the profile version and a concept fingerprint so it can be shown as out of date. |
+| `LocalJob` | Resumable unit of work with stage, progress, attempts, `notBefore`, lease owner and expiry, and an idempotency key. |
+
+## Local ingestion (`apps/web/src/ingestion`)
+
+`detect.ts` checks the extension and the file's magic bytes. Parsers produce a structure of units (heading, paragraph, list item, table, speaker notes, visual placeholder) with page or slide numbers. DOCX and PPTX go through `safe-zip.ts` (counts real decompressed bytes against per-entry, total and entry-count limits, so a "ZIP bomb" is stopped regardless of header claims) and `xml.ts` (a small scanner that rejects any DTD, so no external entities or entity expansion). PDFs use PDF.js with rendering, XFA, font loading and auto-fetch disabled; image-only pages are detected from the operator list. DOCX, PPTX, Markdown and text parse in a Web Worker; PDF.js uses its own worker. Markdown is never rendered as HTML, and the UI renders all extracted text as plain text.
+
+`chunker.ts` is deterministic: it follows headings and slides, merges small sections toward about 900 estimated tokens (maximum 1,200), keeps a question with its answer, labels answer-key material, and splits a single oversized unit only as a last resort. Instead of duplicating text for overlap, each chunk carries its heading path.
+
+## The processing pipeline
+
+```text
+UPLOAD → PARSE → CLASSIFY → CHUNK → EXTRACT_CONCEPTS      (document.process job, one per file)
+                                  → CONSOLIDATE → BUILD_RELATIONSHIPS → MAP_EXAM_SCOPE → AUDIT_COVERAGE → COMPLETE
+                                                                                   (course.build_graph job, one per course)
+```
+
+`JobRunner` claims a job atomically with a lease (30 s, renewed at every checkpoint). A Web Lock lets only one tab run jobs, and the lease protects against a closed tab: after it expires another tab resumes the job. Every stage is checkpointed; a resumed job skips finished stages, and extraction skips chunks already extracted, so a retry neither repeats paid requests nor duplicates records. Failures are classified: rate limits and timeouts wait with the provider's `Retry-After` or exponential backoff with jitter (attempts reset after real progress); missing consent and an exhausted daily budget pause the job without consuming attempts; permanent errors fail it with the message kept. The graph job waits for document jobs, so it never builds from half the material.
+
+## Concept extraction and trust boundaries
+
+The model only ever returns data for the current request. The browser maps short keys (`S1`, `C1`, `I1`) back to real records, so an invented source id cannot resolve. The gateway rejects a concept whose cited source key was not supplied or whose evidence quote does not appear verbatim in that source (`quoteAppearsIn` tolerates case, whitespace and an elided middle). Application code, not the model, assigns ids and performs every write. Consolidation is deterministic first (`compareConcepts`: exact, contrasting pair such as demand-pull vs cost-push, or ambiguous); only ambiguous pairs reach the model, and anything other than a confident "same concept", or any concept the student has already reviewed, becomes a suggestion for the student.
+
+## Knowledge graph
+
+Prerequisite edges must form a DAG: `acceptAcyclic` admits candidates in confidence order and stores any edge that would close a cycle as `cycle_blocked` with its evidence, visible for review but never used for ordering. General relationships (related, contrasts with, part of, …) may form cycles. A relationship the student removes is kept as `rejected`, so reprocessing does not bring it back. `topologicalOrder` provides the deterministic study order, with priority as the tie-break.
+
+## Exam scope and priority
+
+`deriveExamRelevance` is deterministic and always returns evidence: outline objectives (verbatim quote), prerequisite-of-an-examinable-concept, and previous assessments, which are explicitly described as "past coverage, not guaranteed exam content". Without an outline, relevance is provisional and says so. Term frequency is not an input. `computePriority` ranks concepts for attention from relevance, how many concepts depend on each one, objectives, complexity and the student's own confidence (unknown is neutral). It is labelled provisional and never a grade prediction. Because live evaluation showed the model sometimes skips a "not examinable" line, `findExclusionLines` scans the outline deterministically and adds any exclusion the model missed.
+
+## Gateway operations
+
+Seven new allow-listed operations (`profile.normalize`, `document.classify`, `course.extract_concepts`, `course.consolidate_concepts`, `course.infer_relationships`, `course.map_exam_scope`, `personalization.generate_context`) are defined in `apps/gateway/src/operations`, each with an input schema (strict, size-bounded), output schema, versioned prompt, model tier, capability requirements, input and output budgets, timeout, and a `refine` step for grounding checks. Strong-reasoning operations use `GROQ_TEXT_MODEL`; routine classification uses `GROQ_FAST_MODEL`. A request is rejected if its estimated size exceeds the per-request token budget, which is sized for a free-tier minute (`AI_BUDGETS` in core; a test proves the worst-case request of each operation fits). The 32 KB body limit is unchanged: every operation fits inside it, so no operation needed an exception.
+
+Structured output uses `json_schema` with `strict: true` for models known to support it, but Groq validates after generation and answers 400 `json_validate_failed` when the model misses the schema, so the gateway makes **one** bounded repair request (the rejected output plus the validation problem) and never more. Zod validates every result regardless of provider mode.
+
+## Usage manager (`providers/ai-service.ts`)
+
+Every browser AI call goes through `AiService`, which applies in order: gateway health and model routing, the consent gate (a live provider is never contacted until the student allows it), the result cache (key = operation, provider, model, prompt version, contract version and canonical input; cached results are marked as cached and never presented as fresh), the local daily token budget, pacing from `x-ratelimit-*` response headers and a local requests-per-minute window, bounded concurrency, and finally usage recording (counts only, never content).

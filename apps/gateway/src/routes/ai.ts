@@ -1,13 +1,105 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { AiRequestEnvelopeSchema, type AiSuccessResponse, type ModelResult } from '@study-coach/core';
+import {
+  AI_BUDGETS,
+  AiRequestEnvelopeSchema,
+  requestSchemaFor,
+  type AiOperation,
+  type AiSuccessResponse,
+  type MockSimulation,
+  type ModelMessage,
+  type ModelProvider,
+  type ModelResult,
+  type TokenUsage,
+} from '@study-coach/core';
+import { REPAIR_INSTRUCTION } from '@study-coach/prompts';
 import { modelFor } from '../adapters';
 import { abortError, providerErrors } from '../adapters/errors';
 import type { AppDeps } from '../app';
 import { FixedWindowRateLimiter } from '../guards/rate-limit';
-import { OPERATIONS, isAllowedOperation, toProviderJsonSchema } from '../operations';
+import { OPERATIONS, estimateRequestTokens, isAllowedOperation, operationPromptVersion, toProviderJsonSchema, type OperationDefinition } from '../operations';
 import type { GatewayEnv } from '../types';
 import { errorResponse, gatewayError } from './respond';
+
+/** Max characters of a rejected output fed back for repair (keeps the repair request inside the token budget). */
+const REPAIR_RAW_MAX_CHARS = 4_000;
+/** A repair request may exceed the normal budget by this much (it carries the rejected output). */
+const REPAIR_TOKEN_ALLOWANCE = 1_500;
+
+function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    promptTokens: a.promptTokens + b.promptTokens,
+    completionTokens: a.completionTokens + b.completionTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+/** Runs the provider, answering on abort even if an adapter ignores its signal. */
+function generateWithDeadline(provider: ModelProvider, request: Parameters<ModelProvider['generate']>[0]): Promise<ModelResult<unknown>> {
+  const { signal } = request;
+  return Promise.race([
+    provider.generate(request),
+    new Promise<ModelResult<unknown>>((resolve) => {
+      const onAbort = () =>
+        resolve({ ok: false, error: abortError(signal), providerId: provider.id, model: request.model, requestId: request.requestId, warnings: [] });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }),
+  ]);
+}
+
+interface RunResult {
+  result: ModelResult<unknown>;
+  usage: TokenUsage | undefined;
+  repaired: boolean;
+}
+
+/**
+ * Generates structured output with at most `maxRepairAttempts` (0 or 1)
+ * bounded repair requests for malformed output. Repair sends the rejected
+ * output and the validation problem back once; it is never retried further.
+ */
+async function runWithRepair(
+  provider: ModelProvider,
+  definition: OperationDefinition<unknown, unknown>,
+  input: unknown,
+  ctx: { requestId: string; operation: AiOperation; model: string; signal: AbortSignal; simulate?: MockSimulation },
+): Promise<RunResult> {
+  const messages = definition.buildMessages(input);
+  const base = {
+    requestId: ctx.requestId,
+    operation: ctx.operation,
+    model: ctx.model,
+    output: {
+      kind: 'json' as const,
+      schemaName: definition.schemaName,
+      schema: definition.outputSchema,
+      jsonSchema: toProviderJsonSchema(definition.outputSchema),
+    },
+    maxOutputTokens: definition.maxOutputTokens,
+    temperature: 0.2,
+    signal: ctx.signal,
+    ...(provider.id === 'mock' ? { mock: { output: definition.mock(input), ...(ctx.simulate ? { simulate: ctx.simulate } : {}) } } : {}),
+  };
+
+  const first = await generateWithDeadline(provider, { ...base, messages });
+  if (first.ok || first.error.code !== 'MALFORMED_OUTPUT' || !first.repairable || definition.maxRepairAttempts === 0 || ctx.signal.aborted) {
+    return { result: first, usage: first.usage, repaired: false };
+  }
+
+  const repairMessages: ModelMessage[] = [
+    ...messages,
+    { role: 'assistant', content: [{ type: 'text', text: first.repairable.rawOutput.slice(0, REPAIR_RAW_MAX_CHARS) }] },
+    { role: 'user', content: [{ type: 'text', text: REPAIR_INSTRUCTION.replace('{issue}', first.repairable.issue.slice(0, 300)) }] },
+  ];
+  if (estimateRequestTokens(repairMessages, definition.maxOutputTokens) > AI_BUDGETS.maxRequestTokens + REPAIR_TOKEN_ALLOWANCE) {
+    return { result: first, usage: first.usage, repaired: false };
+  }
+  const second = await generateWithDeadline(provider, { ...base, messages: repairMessages });
+  return { result: second, usage: addUsage(first.usage, second.usage), repaired: second.ok };
+}
 
 /**
  * POST /api/ai — the only route that reaches a model. It accepts an allowed
@@ -40,8 +132,7 @@ export function aiRoute({ config, configIssues, provider, now }: AppDeps) {
     },
     bodyLimit({
       maxSize: config.maxBodyBytes,
-      onError: (c) =>
-        errorResponse(c as never, gatewayError('PAYLOAD_TOO_LARGE', `Request body exceeds ${config.maxBodyBytes} bytes.`)),
+      onError: (c) => errorResponse(c as never, gatewayError('PAYLOAD_TOO_LARGE', `Request body exceeds ${config.maxBodyBytes} bytes.`)),
     }),
     async (c) => {
       const started = performance.now();
@@ -64,13 +155,16 @@ export function aiRoute({ config, configIssues, provider, now }: AppDeps) {
       c.set('provider', provider.id);
 
       const definition = OPERATIONS[operation];
-      const parsed = definition.requestSchema.safeParse(body);
+      const parsed = requestSchemaFor(operation).safeParse(body);
       if (!parsed.success) {
         const paths = parsed.error.issues.slice(0, 5).map((issue) => issue.path.join('.') || '(root)');
-        return errorResponse(c, gatewayError('INVALID_REQUEST', `Invalid request at: ${paths.join(', ')}.`), requestId);
+        return errorResponse(c, gatewayError('INVALID_REQUEST', `Invalid request at: ${[...new Set(paths)].join(', ')}.`), requestId);
       }
-      const request = parsed.data as { params?: { simulate?: 'success' | 'malformed_output' | 'rate_limited' | 'timeout' | 'provider_error' } };
+      const request = parsed.data as { input: unknown; params?: { simulate?: MockSimulation } };
 
+      if (JSON.stringify(request.input).length > definition.maxInputChars) {
+        return errorResponse(c, gatewayError('PAYLOAD_TOO_LARGE', `Input for ${operation} exceeds ${definition.maxInputChars} characters.`), requestId);
+      }
       const simulate = request.params?.simulate;
       if (simulate && provider.id !== 'mock') {
         return errorResponse(c, gatewayError('INVALID_REQUEST', 'Failure simulation is only available in mock mode.'), requestId);
@@ -81,49 +175,48 @@ export function aiRoute({ config, configIssues, provider, now }: AppDeps) {
 
       const model = modelFor(config, definition.modelTier);
       const meta = { provider: provider.id, model, mock: provider.id === 'mock' };
-      const signal = AbortSignal.any([AbortSignal.timeout(config.requestTimeoutMs), c.req.raw.signal]);
+      const capabilities = provider.capabilities(model);
+      for (const capability of definition.requiredCapabilities) {
+        if (!capabilities[capability]) return errorResponse(c, providerErrors.unsupportedCapability(capability, model), requestId, meta);
+      }
+      const estimated = estimateRequestTokens(definition.buildMessages(request.input), definition.maxOutputTokens);
+      if (estimated > AI_BUDGETS.maxRequestTokens) {
+        return errorResponse(
+          c,
+          gatewayError('PAYLOAD_TOO_LARGE', `Request is estimated at ${estimated} tokens, above the ${AI_BUDGETS.maxRequestTokens}-token per-request budget.`),
+          requestId,
+          meta,
+        );
+      }
 
-      const generation = provider.generate({
+      const timeoutMs = Math.min(definition.timeoutMs, config.requestTimeoutMs);
+      const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), c.req.raw.signal]);
+      const { result, usage, repaired } = await runWithRepair(provider, definition, request.input, {
         requestId,
         operation,
         model,
-        messages: definition.buildMessages(parsed.data),
-        output: {
-          kind: 'json',
-          schemaName: definition.schemaName,
-          schema: definition.outputSchema,
-          jsonSchema: toProviderJsonSchema(definition.outputSchema),
-        },
-        maxOutputTokens: definition.maxOutputTokens,
-        temperature: 0.2,
         signal,
-        ...(simulate ? { mock: { simulate } } : {}),
+        ...(simulate ? { simulate } : {}),
       });
 
-      // Defence in depth: answer on timeout even if an adapter ignores its signal.
-      const result: ModelResult<unknown> = await Promise.race([
-        generation,
-        new Promise<ModelResult<unknown>>((resolve) => {
-          const onAbort = () => resolve({ ok: false, error: abortError(signal), providerId: provider.id, model, requestId, warnings: [] });
-          if (signal.aborted) onAbort();
-          else signal.addEventListener('abort', onAbort, { once: true });
-        }),
-      ]);
+      const failureMeta = { ...meta, ...(usage ? { usage } : {}), ...(result.rateLimit ? { rateLimit: result.rateLimit } : {}) };
+      if (!result.ok) return errorResponse(c, result.error, requestId, failureMeta);
 
-      if (!result.ok) return errorResponse(c, result.error, requestId, meta);
-
-      const failure = definition.verifyOutput?.(result.output, parsed.data) ?? null;
-      if (failure) return errorResponse(c, providerErrors.malformed(failure), requestId, meta);
+      const refined = definition.refine ? definition.refine(result.output, request.input) : { output: result.output, warnings: [] };
+      if ('error' in refined) return errorResponse(c, providerErrors.malformed(refined.error), requestId, failureMeta);
 
       const response: AiSuccessResponse = {
         ok: true,
         requestId,
         operation,
-        output: result.output as AiSuccessResponse['output'],
+        output: refined.output,
         meta: {
           ...meta,
-          ...(result.usage ? { usage: result.usage } : {}),
-          warnings: result.warnings,
+          promptVersion: operationPromptVersion(operation),
+          ...(usage ? { usage } : {}),
+          repaired,
+          ...(result.rateLimit ? { rateLimit: result.rateLimit } : {}),
+          warnings: [...result.warnings, ...refined.warnings].slice(0, 100),
           durationMs: Math.round(performance.now() - started),
         },
       };

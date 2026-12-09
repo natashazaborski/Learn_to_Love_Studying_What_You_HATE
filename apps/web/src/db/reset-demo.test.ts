@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SYNTHETIC_IDS } from '@study-coach/fixtures';
-import { RESET_CONFIRMATION, createCourse, getProfile, importSyntheticDemo, resetWorkspace, saveProfile } from './index';
+import { EMPTY_PROFILE_CONTENT, RESET_CONFIRMATION, approveProfile, createCourse, getProfile, importSyntheticDemo, resetWorkspace } from './index';
 import { openWorkspace } from '../test/helpers';
 
 describe('workspace reset', () => {
@@ -35,20 +35,19 @@ describe('synthetic demo import', () => {
     const second = await importSyntheticDemo(db, workspace.id);
     expect(second.alreadyLoaded).toBe(true);
     expect(await db.courses.count()).toBe(1);
-    expect(await db.concepts.count()).toBe(7);
+    expect(await db.concepts.count()).toBe(10);
     expect((await db.courses.get(SYNTHETIC_IDS.course))?.isSynthetic).toBe(true);
     expect((await db.settings.get(workspace.id))?.demoDataLoadedAt).toBeTruthy();
   });
 
   it('never overwrites an existing real profile', async () => {
     const { db, workspace } = await openWorkspace();
-    const mine = await saveProfile(db, workspace.id, {
-      interests: [],
-      preferences: ['Diagrams'],
-      excludedTopics: [],
-      goals: [],
-      personalizationEnabled: false,
+    const mine = await approveProfile(db, workspace.id, {
+      content: { ...EMPTY_PROFILE_CONTENT, summary: 'My own profile' },
       source: 'manual',
+      personalizationEnabled: false,
+      expectedVersion: 0,
+      confirmOverwrite: false,
     });
     const result = await importSyntheticDemo(db, workspace.id);
     expect(result.profileCreated).toBe(false);

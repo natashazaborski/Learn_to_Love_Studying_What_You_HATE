@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  AI_CONTRACT_VERSION,
   AI_OPERATIONS,
   PROVIDER_ERROR_CODES,
   PROVIDER_IDS,
@@ -58,6 +57,8 @@ export const ProviderErrorSchema = z.discriminatedUnion('code', [
 export const MOCK_SIMULATIONS = [
   'success',
   'malformed_output',
+  /** Malformed on the first attempt, valid after the bounded repair request. */
+  'malformed_once',
   'rate_limited',
   'timeout',
   'provider_error',
@@ -85,7 +86,7 @@ export const DiagnosticOutputSchema = z.strictObject({
     conceptTitle: z.string().min(1).max(120),
     explanation: z.string().min(1).max(1500),
     analogyMapping: z
-      .array(z.strictObject({ familiar: z.string().min(1).max(200), academic: z.string().min(1).max(200) }))
+      .array(z.strictObject({ familiar: z.string().min(1).max(300), academic: z.string().min(1).max(300) }))
       .min(1)
       .max(6),
     limitation: z.string().min(1).max(500),
@@ -95,29 +96,33 @@ export const DiagnosticOutputSchema = z.strictObject({
   }),
 });
 
-export const DiagnosticPingRequestSchema = z.strictObject({
-  requestId: UuidSchema,
-  operation: z.literal('diagnostic.ping'),
-  schemaVersion: z.literal(AI_CONTRACT_VERSION),
-  input: DiagnosticPingInputSchema,
-  params: DiagnosticPingParamsSchema.optional(),
-});
-
-/** All requests the browser may send. Add new operations here as discriminated members. */
-export const AiRequestSchema = z.discriminatedUnion('operation', [DiagnosticPingRequestSchema]);
-
 /** Minimal envelope parsed first, so unknown operations get a precise error code. */
 export const AiRequestEnvelopeSchema = z.object({
   requestId: UuidSchema,
   operation: z.string().min(1).max(100),
 });
 
+/** Provider rate-limit state reported with a response, parsed from x-ratelimit-* headers. */
+export const RateLimitSnapshotSchema = z.object({
+  limitRequests: z.number().int().min(0).optional(),
+  remainingRequests: z.number().int().min(0).optional(),
+  resetRequestsMs: z.number().min(0).optional(),
+  limitTokens: z.number().int().min(0).optional(),
+  remainingTokens: z.number().int().min(0).optional(),
+  resetTokensMs: z.number().min(0).optional(),
+});
+
 export const AiResponseMetaSchema = z.object({
   provider: ProviderIdSchema,
   model: z.string().min(1).max(200),
   mock: z.boolean(),
+  /** Version of the gateway prompt used; part of client cache keys. */
+  promptVersion: z.string().min(1).max(100),
   usage: TokenUsageSchema.optional(),
-  warnings: z.array(z.string().max(500)),
+  /** True when a bounded repair request was needed to obtain valid output. */
+  repaired: z.boolean(),
+  rateLimit: RateLimitSnapshotSchema.optional(),
+  warnings: z.array(z.string().max(500)).max(100),
   durationMs: z.number().min(0),
 });
 
@@ -125,7 +130,8 @@ export const AiSuccessResponseSchema = z.object({
   ok: z.literal(true),
   requestId: UuidSchema,
   operation: AiOperationSchema,
-  output: DiagnosticOutputSchema,
+  /** Validated by the gateway; the client validates it again against the operation contract. */
+  output: z.unknown(),
   meta: AiResponseMetaSchema,
 });
 
@@ -134,7 +140,13 @@ export const AiErrorResponseSchema = z.object({
   requestId: UuidSchema.nullable(),
   error: ProviderErrorSchema,
   meta: z
-    .object({ provider: ProviderIdSchema.optional(), model: z.string().optional(), mock: z.boolean().optional() })
+    .object({
+      provider: ProviderIdSchema.optional(),
+      model: z.string().optional(),
+      mock: z.boolean().optional(),
+      usage: TokenUsageSchema.optional(),
+      rateLimit: RateLimitSnapshotSchema.optional(),
+    })
     .optional(),
 });
 
@@ -152,4 +164,6 @@ export const GatewayHealthSchema = z.object({
   configurationIssues: z.array(z.string()),
   models: z.object({ text: z.string(), fast: z.string() }),
   operations: z.array(AiOperationSchema),
+  /** Per-operation routing so clients can build cache keys and show which model is used. */
+  routing: z.record(z.string(), z.object({ model: z.string(), promptVersion: z.string(), tier: z.enum(['text', 'fast']) })),
 });

@@ -7,14 +7,14 @@ import type {
   ModelResult,
   TokenUsage,
 } from '@study-coach/core';
-import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures';
+import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures/economics';
 import { abortError, providerErrors } from './errors';
 import { parseStructuredOutput } from './structured-output';
 
 export const MOCK_MODEL_ID = 'mock/synthetic-v1';
 
-/** Deterministic synthetic outputs per operation. Clearly labelled as mock data. */
-export const DEFAULT_MOCK_OUTPUTS: Record<AiOperation, unknown> = {
+/** Fallback synthetic outputs when an operation does not supply a deterministic mock output. */
+export const DEFAULT_MOCK_OUTPUTS: Partial<Record<AiOperation, unknown>> = {
   'diagnostic.ping': SYNTHETIC_TUTOR_TURN,
 };
 
@@ -30,14 +30,15 @@ export interface MockProviderOptions {
 }
 
 /**
- * Works without network access or credentials. Produces deterministic output
- * from synthetic fixtures and can simulate malformed output, rate limits,
- * timeouts and provider failures for reproducible tests.
+ * Works without network access or credentials. Produces deterministic
+ * synthetic output (from fixtures or the operation's own deterministic mock
+ * generator) and can simulate malformed output, rate limits, timeouts and
+ * provider failures for reproducible tests. Its output is never model output.
  */
 export class MockProvider implements ModelProvider {
   readonly id = 'mock' as const;
   readonly configured = true;
-  private readonly outputs: Record<AiOperation, unknown>;
+  private readonly outputs: Partial<Record<AiOperation, unknown>>;
   private readonly latencyMs: number;
 
   constructor(options: MockProviderOptions = {}) {
@@ -68,7 +69,12 @@ export class MockProvider implements ModelProvider {
       if (!completed) return { ...base, ok: false, error: abortError(request.signal) };
     }
     if (simulate === 'rate_limited') {
-      return { ...base, ok: false, error: providerErrors.rateLimited(MOCK_RATE_LIMIT_RETRY_AFTER_MS) };
+      return {
+        ...base,
+        ok: false,
+        error: providerErrors.rateLimited(MOCK_RATE_LIMIT_RETRY_AFTER_MS),
+        rateLimit: { remainingRequests: 0, resetRequestsMs: MOCK_RATE_LIMIT_RETRY_AFTER_MS },
+      };
     }
     if (simulate === 'provider_error') {
       return { ...base, ok: false, error: providerErrors.unavailable() };
@@ -79,11 +85,21 @@ export class MockProvider implements ModelProvider {
       return { ...base, ok: true, output: text as T, usage: usageFor(request.messages, text) };
     }
 
-    const raw = simulate === 'malformed_output' ? MALFORMED_MOCK_OUTPUT : JSON.stringify(this.outputs[request.operation]);
+    const isRepairAttempt = request.messages.some((message) => message.role === 'assistant');
+    const malformed = simulate === 'malformed_output' || (simulate === 'malformed_once' && !isRepairAttempt);
+    const output = request.mock?.output ?? this.outputs[request.operation];
+    const raw = malformed ? MALFORMED_MOCK_OUTPUT : JSON.stringify(output ?? null);
     const parsed = parseStructuredOutput(raw, request.output.schema);
     const usage = usageFor(request.messages, raw);
-    if (!parsed.ok) return { ...base, ok: false, error: parsed.error, usage };
-    return { ...base, ok: true, output: parsed.value, usage, warnings: ['Mock provider: synthetic data, not model output.'] };
+    if (!parsed.ok) return { ...base, ok: false, error: parsed.error, usage, repairable: { rawOutput: raw, issue: parsed.error.message } };
+    return {
+      ...base,
+      ok: true,
+      output: parsed.value,
+      usage,
+      rateLimit: { remainingRequests: 999, remainingTokens: 8_000, resetTokensMs: 0 },
+      warnings: ['Mock provider: synthetic data, not model output.'],
+    };
   }
 }
 

@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { LIMITS } from '../constants';
+import {
+  EXAM_RELEVANCE_LEVELS,
+  FAMILIARITY_LEVELS,
+  INTEREST_CATEGORIES,
+  LIMITS,
+  PROVENANCE_KINDS,
+  STRUCTURAL_THEMES,
+} from '../constants';
 import {
   IsoDateTimeSchema,
   NonEmptyTrimmed,
@@ -19,25 +26,51 @@ export const SourceReferenceSchema = z.object({
   excerpt: z.string().max(LIMITS.shortTextMax * 4),
 });
 
-export const ConceptScopeSchema = z.enum(['confirmed', 'likely', 'uncertain', 'excluded']);
+export const ExamRelevanceSchema = z.enum(EXAM_RELEVANCE_LEVELS);
 
 export const LearningObjectiveSchema = z.object({
   id: UuidSchema,
   conceptId: UuidSchema,
   statement: NonEmptyTrimmed(LIMITS.shortTextMax),
-  scope: ConceptScopeSchema,
+  relevance: ExamRelevanceSchema,
   sources: z.array(SourceReferenceSchema),
 });
 
-/** Student interest (master plan §3.3). Stored inside the learning profile. */
+export const ProvenanceSchema = z.enum(PROVENANCE_KINDS);
+export const StructuralThemeSchema = z.enum(STRUCTURAL_THEMES);
+
+/**
+ * Student interest (master plan §3.3, Phase 02 §6). Values are editable
+ * descriptions the student controls, not measured attributes.
+ */
 export const InterestSchema = z.object({
   id: UuidSchema,
-  label: NonEmptyTrimmed(LIMITS.interestLabelMax),
-  intensity: z.enum(['deep', 'moderate', 'casual']),
-  knowledgeLevel: z.enum(['novice', 'intermediate', 'advanced', 'unknown']),
-  approvedExampleContexts: z.array(NonEmptyTrimmed(LIMITS.shortTextMax)).max(20),
-  provenance: z.enum(['user', 'imported', 'inferred_unconfirmed', 'synthetic']),
-  confirmed: z.boolean(),
+  name: NonEmptyTrimmed(LIMITS.interestLabelMax),
+  description: z.string().trim().max(LIMITS.shortTextMax),
+  category: z.enum(INTEREST_CATEGORIES),
+  /** Relative importance to the student, 1 (casual) to 5 (deep passion). */
+  importance: z.number().int().min(1).max(5),
+  familiarity: z.enum(FAMILIARITY_LEVELS),
+  vocabulary: z.array(NonEmptyTrimmed(80)).max(20),
+  examples: z.array(NonEmptyTrimmed(LIMITS.shortTextMax)).max(20),
+  relatedInterestIds: z.array(UuidSchema).max(20),
+  structuralThemes: z.array(StructuralThemeSchema).max(8),
+  approvedForPersonalization: z.boolean(),
+  provenance: ProvenanceSchema,
+});
+
+/** A single profile statement with its provenance (explicit fact vs inference). */
+export const ProfileItemSchema = z.object({
+  id: UuidSchema,
+  text: NonEmptyTrimmed(LIMITS.shortTextMax),
+  provenance: ProvenanceSchema,
+});
+
+export const ProfileProjectSchema = z.object({
+  id: UuidSchema,
+  name: NonEmptyTrimmed(LIMITS.interestLabelMax),
+  description: z.string().trim().max(LIMITS.shortTextMax),
+  provenance: ProvenanceSchema,
 });
 
 export const MisconceptionSchema = z.object({

@@ -8,3 +8,6 @@ export * from './repositories/document';
 export * from './repositories/exam';
 export * from './repositories/reset';
 export * from './repositories/demo';
+export * from './repositories/concepts';
+export * from './repositories/jobs';
+export * from './repositories/usage';

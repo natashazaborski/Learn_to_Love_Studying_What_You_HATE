@@ -1,6 +1,7 @@
 import {
   ApplicationSettingsSchema,
   DATA_SCHEMA_VERSION,
+  DEFAULT_AI_BUDGET,
   WorkspaceSchema,
   type ApplicationSettings,
   type Workspace,
@@ -24,6 +25,7 @@ export function defaultSettings(workspaceId: string, at: string = nowIso()): App
     persistentStorageRequestedAt: null,
     persistentStorageGranted: null,
     demoDataLoadedAt: null,
+    aiBudget: { ...DEFAULT_AI_BUDGET },
     createdAt: at,
     updatedAt: at,
   });

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DiagnosticOutputSchema, type ModelRequest } from '@study-coach/core';
-import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures';
+import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures/economics';
 import { toProviderJsonSchema } from '../operations';
 import { GroqProvider } from './groq';
 

@@ -1,11 +1,17 @@
 import {
   AI_CONTRACT_VERSION,
+  AI_OPERATION_CONTRACTS,
   AiResponseSchema,
   GatewayHealthSchema,
-  type AiSuccessResponse,
+  type AiOperation,
+  type AiResponseMeta,
   type GatewayHealth,
   type MockSimulation,
+  type OperationInput,
+  type OperationOutput,
   type ProviderErrorCode,
+  type RateLimitSnapshot,
+  type TokenUsage,
 } from '@study-coach/core';
 import { newId } from '../lib/crypto';
 
@@ -15,7 +21,7 @@ import { newId } from '../lib/crypto';
  * credentials. Every response is validated before use.
  */
 
-export type ClientErrorCode = ProviderErrorCode | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'CLIENT_TIMEOUT';
+export type ClientErrorCode = ProviderErrorCode | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'CLIENT_TIMEOUT' | 'BUDGET_EXCEEDED';
 
 export interface ClientError {
   code: ClientErrorCode;
@@ -84,24 +90,38 @@ export async function fetchGatewayHealth(options: ClientOptions = {}): Promise<C
   return { ok: true, data: parsed.data };
 }
 
+export interface OperationSuccess<Op extends AiOperation> {
+  output: OperationOutput<Op>;
+  meta: AiResponseMeta;
+}
+
+export interface OperationFailure extends ClientError {
+  /** Usage and rate-limit state reported with the failure, when the provider was reached. */
+  usage?: TokenUsage;
+  rateLimit?: RateLimitSnapshot;
+}
+
 /**
- * Runs the restricted connection test. Sends only a fixed probe; no student
- * content is included. `simulate` is accepted by the gateway in mock mode only.
+ * Calls one allow-listed operation through the gateway and validates the
+ * output against the shared contract before returning it. The browser sends
+ * only the operation name and bounded input; prompts and models are chosen by the gateway.
  */
-export async function runDiagnostic(
+export async function callAiOperation<Op extends AiOperation>(
+  operation: Op,
+  input: OperationInput<Op>,
   options: ClientOptions & { simulate?: MockSimulation } = {},
-): Promise<ClientResult<AiSuccessResponse>> {
+): Promise<{ ok: true; data: OperationSuccess<Op> } | { ok: false; error: OperationFailure }> {
   const body = {
     requestId: newId(),
-    operation: 'diagnostic.ping',
+    operation,
     schemaVersion: AI_CONTRACT_VERSION,
-    input: { probe: 'connection-test' },
+    input,
     ...(options.simulate && options.simulate !== 'success' ? { params: { simulate: options.simulate } } : {}),
   };
   const result = await request(
     '/api/ai',
     { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) },
-    { timeoutMs: 45_000, ...options },
+    { timeoutMs: 90_000, ...options },
   );
   if (!result.ok) return result;
   const parsed = AiResponseSchema.safeParse(result.data.body);
@@ -112,7 +132,7 @@ export async function runDiagnostic(
     };
   }
   if (!parsed.data.ok) {
-    const { error } = parsed.data;
+    const { error, meta } = parsed.data;
     return {
       ok: false,
       error: {
@@ -121,8 +141,25 @@ export async function runDiagnostic(
         retryable: error.retryable,
         httpStatus: result.data.status,
         ...(error.code === 'RATE_LIMITED' && error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+        ...(meta?.usage ? { usage: meta.usage } : {}),
+        ...(meta?.rateLimit ? { rateLimit: meta.rateLimit } : {}),
       },
     };
   }
-  return { ok: true, data: parsed.data };
+  // Validate again in the browser: the gateway is trusted for prompts, not for skipping checks.
+  const output = AI_OPERATION_CONTRACTS[operation].output.safeParse(parsed.data.output);
+  if (!output.success) {
+    return { ok: false, error: { code: 'MALFORMED_OUTPUT', message: 'The AI output did not match the expected format.', retryable: true } };
+  }
+  return { ok: true, data: { output: output.data as OperationOutput<Op>, meta: parsed.data.meta } };
+}
+
+/**
+ * Runs the restricted connection test. Sends only a fixed probe; no student
+ * content is included. `simulate` is accepted by the gateway in mock mode only.
+ */
+export async function runDiagnostic(
+  options: ClientOptions & { simulate?: MockSimulation } = {},
+): Promise<ClientResult<OperationSuccess<'diagnostic.ping'>>> {
+  return callAiOperation('diagnostic.ping', { probe: 'connection-test' }, { timeoutMs: 45_000, ...options });
 }

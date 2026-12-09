@@ -10,6 +10,8 @@ export default defineConfig({
     name: 'live',
     include: ['tests/live/**/*.live.test.ts'],
     environment: 'node',
-    testTimeout: 60_000,
+    testTimeout: 240_000,
+    hookTimeout: 60_000,
+    fileParallelism: false,
   },
 });

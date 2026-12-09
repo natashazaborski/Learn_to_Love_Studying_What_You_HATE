@@ -1,6 +1,13 @@
 import Dexie, { type EntityTable, type Transaction } from 'dexie';
 import type {
+  AiCacheEntry,
   AnalogyPerformance,
+  ConceptCandidate,
+  ConceptMergeSuggestion,
+  ExamObjective,
+  PersonalizationMapping,
+  ProfileDraft,
+  SearchIndexRecord,
   ApplicationSettings,
   AvailabilityWindow,
   Concept,
@@ -25,6 +32,8 @@ import type {
   StudySession,
   Workspace,
 } from '@study-coach/core';
+
+import * as v2 from './migrations/v2';
 
 export const DB_NAME = 'study-coach';
 
@@ -79,6 +88,43 @@ export const MIGRATIONS: readonly Migration[] = [
       modelUsage: 'id, day, &[provider+model+day+operation]',
     },
   },
+  {
+    // Phase 02: personal context, ingestion and knowledge graph.
+    version: 2,
+    stores: {
+      profileDrafts: 'id, workspaceId, status',
+      documents: 'id, courseId, workspaceId, status, kind, &[courseId+contentHash]',
+      chunks: 'id, courseId, documentId, contentHash, [documentId+ordinal], *conceptIds',
+      concepts: 'id, courseId, [courseId+normalizedTitle]',
+      conceptDependencies: 'id, courseId, fromConceptId, toConceptId, &[courseId+fromConceptId+toConceptId+relation]',
+      conceptCandidates: 'id, courseId, documentId, conceptId, *chunkIds',
+      mergeSuggestions: 'id, courseId, status, &[courseId+pairKey]',
+      examObjectives: 'id, courseId, documentId, *conceptIds',
+      personalizationMappings: 'id, courseId, conceptId',
+      searchIndexes: 'courseId',
+      aiCache: 'key, operation, createdAt',
+      localJobs: 'id, courseId, documentId, status, type, &idempotencyKey',
+    },
+    upgrade: async (tx) => {
+      const each = async (table: string, fn: (record: Record<string, unknown>) => Record<string, unknown>) => {
+        await tx.table(table).toCollection().modify((record: Record<string, unknown>, ref: { value: Record<string, unknown> }) => {
+          ref.value = fn(record);
+        });
+      };
+      await each('workspaces', (w) => ({ ...w, schemaVersion: 2 }));
+      await each('profiles', v2.migrateProfile);
+      await each('settings', v2.migrateSettings);
+      await each('courses', v2.migrateCourse);
+      await each('documents', v2.migrateDocument);
+      await each('chunks', v2.migrateChunk);
+      await each('concepts', v2.migrateConcept);
+      await each('conceptDependencies', v2.migrateDependency);
+      await each('exams', v2.migrateExam);
+      await each('availabilityWindows', v2.migrateAvailability);
+      await each('localJobs', v2.migrateJob);
+      await each('modelUsage', v2.migrateUsage);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
@@ -104,6 +150,11 @@ export const COURSE_SCOPED_TABLES = [
   'reviewRecords',
   'analogyPerformance',
   'localJobs',
+  'conceptCandidates',
+  'mergeSuggestions',
+  'examObjectives',
+  'personalizationMappings',
+  'searchIndexes',
 ] as const;
 
 export class StudyCoachDB extends Dexie {
@@ -131,6 +182,13 @@ export class StudyCoachDB extends Dexie {
   analogyPerformance!: EntityTable<AnalogyPerformance, 'id'>;
   localJobs!: EntityTable<LocalJob, 'id'>;
   modelUsage!: EntityTable<ModelUsage, 'id'>;
+  profileDrafts!: EntityTable<ProfileDraft, 'id'>;
+  conceptCandidates!: EntityTable<ConceptCandidate, 'id'>;
+  mergeSuggestions!: EntityTable<ConceptMergeSuggestion, 'id'>;
+  examObjectives!: EntityTable<ExamObjective, 'id'>;
+  personalizationMappings!: EntityTable<PersonalizationMapping, 'id'>;
+  searchIndexes!: EntityTable<SearchIndexRecord, 'courseId'>;
+  aiCache!: EntityTable<AiCacheEntry, 'key'>;
 
   /** Highest schema version this build of the app understands. */
   readonly declaredVersion: number;

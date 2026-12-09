@@ -42,7 +42,7 @@ describe('synthetic economics fixtures', () => {
   });
 
   it('contain the required interests and concepts', () => {
-    expect(demo.profile.interests.map((i) => i.label)).toEqual(
+    expect(demo.profile.interests.map((i) => i.name)).toEqual(
       expect.arrayContaining(['Artificial intelligence', 'Entrepreneurship', 'Small business productivity', 'Gymnastics', 'Technology startups']),
     );
     expect(demo.concepts.map((c) => c.title)).toEqual(

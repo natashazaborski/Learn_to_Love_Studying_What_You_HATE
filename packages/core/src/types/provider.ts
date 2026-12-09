@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { AiOperation, MockSimulation, ProviderError, ProviderId, TokenUsage } from './index';
+import type { AiOperation, MockSimulation, ProviderError, ProviderId, RateLimitSnapshot, TokenUsage } from './index';
 
 /**
  * Provider-agnostic model interface. Adapters (mock, Groq, and later Gemini or
@@ -11,7 +11,7 @@ export interface ModelCapabilities {
   text: boolean;
   /** Can be asked for JSON output (JSON mode or schema mode). */
   structuredJson: boolean;
-  /** Supports provider-side strict JSON-schema enforcement. */
+  /** Supports provider-side JSON-schema checking. Zod still validates every result. */
   strictJsonSchema: boolean;
   /** Accepts image input. */
   vision: boolean;
@@ -23,7 +23,8 @@ export type MessagePart =
   | { type: 'image'; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; dataBase64: string };
 
 export interface ModelMessage {
-  role: 'system' | 'user';
+  /** `assistant` is used only for bounded repair requests (the model's previous invalid output). */
+  role: 'system' | 'user' | 'assistant';
   content: MessagePart[];
 }
 
@@ -50,10 +51,11 @@ export interface ModelRequest<T> {
   /** Aborted on timeout or client cancellation. Adapters must honour it. */
   signal: AbortSignal;
   /**
-   * Failure simulation for development and tests. Honoured only by the mock
-   * provider; the gateway rejects requests that set it while a real provider is active.
+   * Development and test support, honoured only by the mock provider; the
+   * gateway rejects `simulate` while a real provider is active. `output` is the
+   * deterministic synthetic output the operation produced for this input.
    */
-  mock?: { simulate: MockSimulation };
+  mock?: { simulate?: MockSimulation; output?: unknown };
 }
 
 interface ResultBase {
@@ -61,12 +63,21 @@ interface ResultBase {
   model: string;
   requestId: string;
   usage?: TokenUsage;
+  rateLimit?: RateLimitSnapshot;
   warnings: string[];
 }
 
 export type ModelResult<T> =
   | (ResultBase & { ok: true; output: T })
-  | (ResultBase & { ok: false; error: ProviderError });
+  | (ResultBase & {
+      ok: false;
+      error: ProviderError;
+      /**
+       * Gateway-internal: the invalid output and a short description of the
+       * problem, used for one bounded repair attempt. Never sent to the browser or logged.
+       */
+      repairable?: { rawOutput: string; issue: string };
+    });
 
 export interface ModelProvider {
   readonly id: ProviderId;

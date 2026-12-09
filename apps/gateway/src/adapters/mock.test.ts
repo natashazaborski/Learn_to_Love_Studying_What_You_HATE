@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DiagnosticOutputSchema, type ModelRequest, type MockSimulation } from '@study-coach/core';
-import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures';
+import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures/economics';
 import { toProviderJsonSchema } from '../operations';
 import { MOCK_MODEL_ID, MOCK_RATE_LIMIT_RETRY_AFTER_MS, MockProvider } from './mock';
 import { parseRetryAfterMs } from './errors';

@@ -6,12 +6,14 @@
   "type": "module",
   "description": "Clearly labelled SYNTHETIC development and test fixtures. Contains no real student data.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./economics": "./src/synthetic-economics.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@study-coach/core": "workspace:*"
+    "@study-coach/core": "workspace:*",
+    "fflate": "0.8.4"
   }
 }

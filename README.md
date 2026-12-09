@@ -8,17 +8,19 @@ The coach will organise course material, explain concepts through the student's 
 
 ## Project status
 
-**Phase 01: foundation.** This is not a finished study coach. Today the repository provides:
+**Phase 02: personal context, course ingestion and knowledge graph.** The coach can now get to know the student and organise their course, but it does **not** teach yet (that is Phase 03). Today the app provides:
 
-- a persistent local workspace in IndexedDB (no account, no cloud database)
-- course create, edit and delete, with data that survives reloads
-- shared TypeScript types and Zod schemas for every planned record
-- a provider-agnostic AI layer with a deterministic **mock provider** and a **Groq** adapter
-- a stateless, loopback-only API gateway that holds provider keys server-side
-- an accessible app shell with honest "upcoming" placeholders for unbuilt features
-- unit, database, gateway and end-to-end tests, plus CI
+- **Personal profile.** Import a Markdown profile written by the student's own AI assistant, or answer a short one-question-at-a-time interview. The student reviews and edits everything, sees what they said versus what the AI inferred, and approves it before it becomes their profile. Profiles are versioned, and nothing is replaced without confirmation.
+- **Course and exam setup.** Course details, exam date and time zone, known exam format, weekly study windows and a time-remaining countdown. The planner itself is a later phase; this phase only stores the inputs.
+- **Document ingestion, entirely in the browser.** PDF (PDF.js), PPTX, DOCX, Markdown and text, with page and slide provenance, image-only pages and diagrams flagged (never silently dropped), ZIP-bomb and XML hardening, and original files kept locally.
+- **Local search.** MiniSearch index per course; no embeddings or vector database.
+- **AI concept extraction** with source grounding (invented sources and non-verbatim quotes are rejected), consolidation of duplicate concepts (merge only when certain, otherwise ask the student), a prerequisite graph that can never contain a cycle, and exam-relevance classification with the supporting evidence shown.
+- **Coverage audit** with four deliberately separate measures: documents processed, exam objectives mapped, material accounted for, and mastery. It never shows a combined "readiness" percentage.
+- **Personalized teaching contexts** generated on demand for a concept (never for the whole course up front), with the analogy's limits, and a recommendation for a conventional explanation when personalization would not help.
+- **Resumable processing.** A persistent local job queue with leases, checkpoints, backoff and cancellation. Processing runs while the app is open and resumes from the last step when the student returns.
+- **Usage controls.** Local daily token budget, per-minute pacing from the provider's rate-limit headers, an explicit permission step before anything goes to a live provider, a result cache, and a visible usage summary.
 
-Course ingestion, the proactive tutoring loop, handwriting, planning, flashcards and mock exams come in later phases (master plan §18).
+Still to come: the proactive tutoring loop (Phase 03), handwriting and vision (04), scheduling, flashcards and mastery (05), backup and offline (06), and mock exams (07). See [PROACTIVE_STUDY_APP_MASTER_PLAN.md](PROACTIVE_STUDY_APP_MASTER_PLAN.md) §18.
 
 ## Requirements
 
@@ -40,6 +42,18 @@ Mock mode is the default: `AI_PROVIDER=mock`, or simply no `.env.local` at all. 
 
 To try the app with content, use **Load synthetic demo data** on the onboarding or settings page. It adds an invented student profile and a small economics course, both labelled *synthetic*. Demo data is never loaded automatically.
 
+## Try the Phase 02 workflow
+
+1. `pnpm dev`, open http://127.0.0.1:5173.
+2. **Profile → Import my context from an AI** (copy the prompt, paste the result), or **Tell the app about myself**. Review, then approve.
+3. **Courses → Guided course setup.** Enter the course, the exam date and study windows, then drop in files. For a quick look without your own files, use *Load synthetic demo data* on the onboarding page.
+4. Watch **Processing** on the course overview. In mock mode this finishes in seconds and the "AI" is a deterministic stand-in, so concept quality is only meaningful with a live provider.
+5. Review **Concepts**, **Knowledge graph** and **Coverage**. Open a concept to see its sources, exam-relevance evidence and a personalized teaching context.
+
+### Testing with your real course materials
+
+Use a live provider (below) so concept extraction is real. Start with one lecture or one exam outline, not a whole course: a 30-slide deck uses roughly 20–40 requests and Groq's free tier allows about 8,000 tokens per minute, so large uploads take a few minutes and may pause for rate limits. Files stay on your device; only short excerpts (a few paragraphs per request) are sent after you allow it. Scanned pages and diagrams are listed as needing visual extraction rather than guessed at.
+
 ## Commands
 
 | Command | What it does |
@@ -52,7 +66,7 @@ To try the app with content, use **Load synthetic demo data** on the onboarding 
 | `pnpm lint` | ESLint, including the browser/server security boundaries |
 | `pnpm test` | Unit, database (fake-indexeddb), gateway and fixture-eval tests |
 | `pnpm test:e2e` | Build, then Playwright tests at desktop and mobile sizes (mock provider) |
-| `pnpm test:live` | **Optional** live Groq smoke test; skipped unless explicitly enabled |
+| `pnpm test:live` | **Optional** live Groq smoke test and synthetic-content evaluation; skipped unless explicitly enabled |
 | `pnpm check:bundle` | Build with a canary API key and prove it never reaches the browser bundle |
 
 First-time E2E setup: `pnpm exec playwright install chromium`.
@@ -116,12 +130,15 @@ More detail:
 
 Student data lives only in this browser's IndexedDB on this device. Nothing syncs between devices, and the app has no analytics or telemetry. Browser data can be lost if site data is cleared or the browser evicts it, and IndexedDB is not encrypted by this app. **Local-first does not mean offline or private inference.** When live AI features arrive, the selected study content needed for a request will be sent to the configured provider under its terms. See [docs/privacy-and-storage.md](docs/privacy-and-storage.md).
 
-## Known limitations (Phase 01)
+## Known limitations (Phase 02)
 
-- No course ingestion, tutoring loop, planning, flashcards, mock exams, backup/restore or PWA/offline shell yet.
-- The Groq adapter is tested against a local fake server driving the real SDK. No live Groq request was made during development. The `reasoning_effort` parameter and strict JSON-schema support for the default models follow Groq's documentation and need confirming with a live smoke test.
-- The gateway rate limiter is in-memory. That suits one local process, but it is not enough for a public deployment (master plan §13.2).
-- Multi-tab writes are serialized by IndexedDB transactions, but other tabs do not yet get live notification of a workspace reset.
+- No tutoring loop, planner, flashcards, mastery tracking, mock exams, backup/restore or PWA/offline shell yet.
+- Scanned documents, handwriting and diagrams are detected and listed but not read (vision is Phase 04). Equations and tables are extracted as plain text and flagged.
+- Legacy Office formats (.doc, .ppt), spreadsheets and archives are rejected with an explanation.
+- The live Groq evaluation is small (about 20 requests over one synthetic economics course). It shows the pipeline works with the configured models; it is not a quality benchmark. In it, the first attempt at the connection-test diagnostic failed schema validation about half the time and was fixed by the single bounded repair request, and the model occasionally skipped an explicit "not examinable" line, which a deterministic scan now covers.
+- Processing happens only while the app is open. Several open tabs share one processing queue through a Web Lock, but there is no background processing after the browser closes.
+- The gateway rate limiter is in-memory, which suits one local process but not a public deployment (master plan §13.2).
+- Concept extraction needs a live model to be useful: mock mode only recognises simple "X is …" sentences.
 
 ## Contributing and license
 

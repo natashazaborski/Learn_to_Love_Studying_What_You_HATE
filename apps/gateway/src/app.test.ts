@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { AiResponseSchema, GatewayHealthSchema, type ModelProvider } from '@study-coach/core';
-import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures';
+import { AI_OPERATIONS, AiResponseSchema, GatewayHealthSchema, type ModelProvider } from '@study-coach/core';
+import { SYNTHETIC_TUTOR_TURN } from '@study-coach/fixtures/economics';
 import { GroqProvider, MockProvider } from './adapters';
 import { createApp } from './app';
 import { loadConfig } from './config/env';
 import type { LogEntry } from './middleware/logging';
+
+/** A provider that returns fixed output regardless of input (simulates a misbehaving model). */
+export function stubProvider(output: unknown): ModelProvider {
+  return {
+    id: 'mock',
+    configured: true,
+    capabilities: () => ({ text: true, structuredJson: true, strictJsonSchema: true, vision: false }),
+    generate: async (request) => {
+      const parsed = request.output.kind === 'json' ? request.output.schema.safeParse(output) : { success: true, data: output };
+      return parsed.success
+        ? { ok: true, output: parsed.data as never, providerId: 'mock', model: request.model, requestId: request.requestId, warnings: [] }
+        : { ok: false, error: { code: 'MALFORMED_OUTPUT', message: 'bad', retryable: true }, providerId: 'mock', model: request.model, requestId: request.requestId, warnings: [] };
+    },
+  };
+}
 
 const ORIGIN = 'http://127.0.0.1:5173';
 const SECRET = 'gsk_canary_must_not_leak';
@@ -45,7 +60,9 @@ describe('GET /api/health', () => {
     const res = await app.request('/api/health', { headers: { host: '127.0.0.1:3001' } });
     expect(res.status).toBe(200);
     const health = GatewayHealthSchema.parse(await res.json());
-    expect(health).toMatchObject({ status: 'ok', provider: 'mock', mockMode: true, configured: true, operations: ['diagnostic.ping'] });
+    expect(health).toMatchObject({ status: 'ok', provider: 'mock', mockMode: true, configured: true });
+    expect(health.operations).toEqual([...AI_OPERATIONS]);
+    expect(health.routing['course.extract_concepts']).toMatchObject({ tier: 'text', model: 'mock/synthetic-v1' });
   });
 
   it('reports missing Groq configuration without exposing secret values', async () => {
@@ -184,7 +201,7 @@ describe('POST /api/ai', () => {
 
   it('rejects model output that cites a source it was not given', async () => {
     const forged = { ...SYNTHETIC_TUTOR_TURN, tutorTurn: { ...SYNTHETIC_TUTOR_TURN.tutorTurn, sourceChunkId: 'lecture-99-slide-7' } };
-    const { app } = setup({ provider: new MockProvider({ outputs: { 'diagnostic.ping': forged } }) });
+    const { app } = setup({ provider: stubProvider(forged) });
     const res = await post(app, validBody());
     expect(res.status).toBe(502);
     expect(await errorOf(res)).toMatchObject({ code: 'MALFORMED_OUTPUT', message: expect.stringContaining('source') });
