@@ -139,6 +139,12 @@ export const AiErrorResponseSchema = z.object({
   ok: z.literal(false),
   requestId: UuidSchema.nullable(),
   error: ProviderErrorSchema,
+  /**
+   * Present only when the gateway runs with GATEWAY_DEBUG_RAW_OUTPUT=true, for
+   * malformed output. It is shown on the student's own screen, labelled as
+   * unvalidated, and is never saved as data.
+   */
+  debug: z.object({ rawOutput: z.string().max(12_000), issue: z.string().max(500) }).optional(),
   meta: z
     .object({
       provider: ProviderIdSchema.optional(),

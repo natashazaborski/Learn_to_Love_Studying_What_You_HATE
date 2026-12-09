@@ -24,6 +24,8 @@ import { newId } from '../lib/crypto';
 export type ClientErrorCode = ProviderErrorCode | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'CLIENT_TIMEOUT' | 'BUDGET_EXCEEDED';
 
 export interface ClientError {
+  /** Development only: the unvalidated model output for malformed responses (gateway debug flag). Never saved. */
+  debug?: { rawOutput: string; issue: string };
   code: ClientErrorCode;
   message: string;
   retryable: boolean;
@@ -132,7 +134,7 @@ export async function callAiOperation<Op extends AiOperation>(
     };
   }
   if (!parsed.data.ok) {
-    const { error, meta } = parsed.data;
+    const { error, meta, debug } = parsed.data;
     return {
       ok: false,
       error: {
@@ -143,6 +145,7 @@ export async function callAiOperation<Op extends AiOperation>(
         ...(error.code === 'RATE_LIMITED' && error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
         ...(meta?.usage ? { usage: meta.usage } : {}),
         ...(meta?.rateLimit ? { rateLimit: meta.rateLimit } : {}),
+        ...(debug ? { debug } : {}),
       },
     };
   }

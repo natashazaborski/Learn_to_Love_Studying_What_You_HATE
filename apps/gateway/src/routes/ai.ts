@@ -200,7 +200,23 @@ export function aiRoute({ config, configIssues, provider, now }: AppDeps) {
       });
 
       const failureMeta = { ...meta, ...(usage ? { usage } : {}), ...(result.rateLimit ? { rateLimit: result.rateLimit } : {}) };
-      if (!result.ok) return errorResponse(c, result.error, requestId, failureMeta);
+      if (!result.ok) {
+        if (config.debugRawOutput && result.repairable && result.error.code === 'MALFORMED_OUTPUT') {
+          c.set('errorCode', result.error.code);
+          c.header('Cache-Control', 'no-store');
+          return c.json(
+            {
+              ok: false,
+              requestId,
+              error: result.error,
+              meta: failureMeta,
+              debug: { rawOutput: result.repairable.rawOutput.slice(0, 12_000), issue: result.repairable.issue.slice(0, 500) },
+            },
+            502,
+          );
+        }
+        return errorResponse(c, result.error, requestId, failureMeta);
+      }
 
       const refined = definition.refine ? definition.refine(result.output, request.input) : { output: result.output, warnings: [] };
       if ('error' in refined) return errorResponse(c, providerErrors.malformed(refined.error), requestId, failureMeta);

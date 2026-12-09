@@ -49,7 +49,7 @@ const UNTRUSTED =
 
 export const PROFILE_NORMALIZE: PromptTemplate = {
   id: 'profile-normalize',
-  version: '1.0.0',
+  version: '1.1.0',
   text: [
     'Task: turn the student-approved profile DATA into the structured learning profile schema.',
     UNTRUSTED,
@@ -59,6 +59,7 @@ export const PROFILE_NORMALIZE: PromptTemplate = {
     'Never infer psychological diagnoses, emotional vulnerabilities, intelligence or fixed learning styles. Omit health, relationship, address, financial and credential details and identifying details about other people.',
     'summary: at most 4 sentences describing interests, goals and helpful explanation approaches, written for a tutor. No sensitive details.',
     'Put anything you are unsure about in uncertainties. Do not invent facts. Return only JSON matching the schema.',
+    'Shape rules (the output is rejected otherwise): "uncertainties" is an array of plain strings, for example ["Whether gymnastics analogies would help"]. Never put objects in it. Every goals, existingKnowledge, explanationPreferences and strugglesWith entry is an object with "text" (a string) and "provenance". Projects are objects with "name" and "description".',
   ].join('\n'),
 };
 

@@ -29,6 +29,8 @@ export interface GatewayConfig {
   rateLimitPerMinute: number;
   maxBodyBytes: number;
   allowNonLoopback: boolean;
+  /** Development only: include the model's raw malformed output in error responses. Off by default. */
+  debugRawOutput: boolean;
 }
 
 export class ConfigError extends Error {
@@ -65,6 +67,7 @@ const EnvSchema = z.object({
   GATEWAY_RATE_LIMIT_PER_MINUTE: intFromEnv(30, 1, 10_000),
   GATEWAY_MAX_BODY_BYTES: intFromEnv(32_768, 1_024, 1_048_576),
   GATEWAY_ALLOW_NON_LOOPBACK: optionalString.transform((v) => v === 'true'),
+  GATEWAY_DEBUG_RAW_OUTPUT: optionalString.transform((v) => v === 'true'),
 });
 
 export interface LoadedConfig {
@@ -114,6 +117,7 @@ export function loadConfig(env: Record<string, string | undefined>): LoadedConfi
       rateLimitPerMinute: e.GATEWAY_RATE_LIMIT_PER_MINUTE,
       maxBodyBytes: e.GATEWAY_MAX_BODY_BYTES,
       allowNonLoopback: e.GATEWAY_ALLOW_NON_LOOPBACK,
+      debugRawOutput: e.GATEWAY_DEBUG_RAW_OUTPUT,
     },
     issues,
   };

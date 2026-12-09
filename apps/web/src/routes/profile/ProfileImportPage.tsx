@@ -24,6 +24,7 @@ export function ProfileImportPage() {
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [debugOutput, setDebugOutput] = useState<{ rawOutput: string; issue: string } | null>(null);
   const controller = useRef<AbortController | null>(null);
 
   const sections = useMemo(() => splitMarkdownSections(markdown), [markdown]);
@@ -67,6 +68,7 @@ export function ProfileImportPage() {
       if (!result.ok) {
         const friendly = describeClientError(result.error);
         setError(`${friendly.title}. ${result.error.code === 'CONSENT_REQUIRED' ? result.error.message : friendly.detail}`);
+        setDebugOutput(result.error.debug ?? null);
         return;
       }
       void navigate(`/profile/review/${draft.id}`);
@@ -174,6 +176,13 @@ export function ProfileImportPage() {
               </button>
             )}
           </div>
+        </section>
+      )}
+      {debugOutput && (
+        <section className="card space-y-2 border-dashed" data-testid="debug-raw-output">
+          <h2 className="font-semibold">Raw model output (debug, not validated, not saved)</h2>
+          <p className="muted text-xs">Shown only because the gateway runs with GATEWAY_DEBUG_RAW_OUTPUT=true. Validation problem: {debugOutput.issue}</p>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-stone-100 p-3 text-xs dark:bg-stone-800">{debugOutput.rawOutput}</pre>
         </section>
       )}
       {sections.length === 0 && error && (
