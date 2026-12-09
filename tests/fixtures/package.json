@@ -1,0 +1,17 @@
+{
+  "name": "@study-coach/fixtures",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Clearly labelled SYNTHETIC development and test fixtures. Contains no real student data.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@study-coach/core": "workspace:*"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Core is isomorphic (browser + Node). DOM supplies AbortSignal/Blob typings shared by both.
+    "lib": ["ES2023", "DOM"]
+  },
+  "include": ["src"]
+}

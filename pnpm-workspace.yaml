@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+  - tests/fixtures
+allowBuilds:
+  esbuild: false
+minimumReleaseAgeExclude:
+  - vite@8.4.2

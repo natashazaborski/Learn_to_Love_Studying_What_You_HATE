@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  "include": ["e2e", "evals", "live", "../playwright.config.ts", "../vitest.config.ts", "../vitest.live.config.ts"]
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@study-coach/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Stateless loopback AI gateway. Holds provider credentials; stores no student data.",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "vite build",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@study-coach/core": "workspace:*",
+    "@study-coach/fixtures": "workspace:*",
+    "@study-coach/prompts": "workspace:*",
+    "groq-sdk": "1.6.0",
+    "hono": "4.13.24",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "4.23.15"
+  }
+}
